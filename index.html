@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Drowsiness Detection</title>
+<style>
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: black;
+    color: white;
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 20px;
+  }
+  .container {
+    position: relative;
+  }
+  video, canvas {
+    border: 2px solid white;
+    border-radius: 10px;
+  }
+  .metrics {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px;
+    border-radius: 5px;
+    font-family: monospace;
+    font-size: 14px;
+  }
+  .alert {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    padding: 20px 40px;
+    border-radius: 10px;
+    font-size: 24px;
+    font-weight: bold;
+    z-index: 1000;
+    animation: pulse 1s infinite;
+  }
+  .drowsy-alert {
+    background: rgba(255, 0, 0, 0.9);
+    color: white;
+    border: 3px solid #ff6666;
+  }
+  .yawn-alert {
+    background: rgba(255, 255, 0, 0.9);
+    color: black;
+    border: 3px solid #ffff66;
+  }
+  @keyframes pulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.1); }
+    100% { transform: scale(1); }
+  }
+</style>
+</head>
+<body>
+<h1>Drowsiness & Yawning Detection</h1>
+<div class="container">
+  <video id="video" width="640" height="480" autoplay muted playsinline></video>
+  <canvas id="output" width="640" height="480"></canvas>
+  <div class="metrics">
+    EAR: <span id="ear-value">0.00</span> |
+    MAR: <span id="mar-value">0.00</span> |
+    Status: <span id="status-value">Normal</span>
+  </div>
+  <div id="alert-container"></div>
+</div>
+<audio id="alarm" src="https://actions.google.com/sounds/v1/alarms/alarm_clock.ogg" preload="auto"></audio>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+
+<script>
+const videoElement = document.getElementById('video');
+const canvasElement = document.getElementById('output');
+const canvasCtx = canvasElement.getContext('2d');
+const earValue = document.getElementById('ear-value');
+const marValue = document.getElementById('mar-value');
+const statusValue = document.getElementById('status-value');
+const alertContainer = document.getElementById('alert-container');
+const alarmSound = document.getElementById('alarm');
+
+const EAR_THRESHOLD = 0.25;
+const EAR_CONSEC_FRAMES = 15;
+const MAR_THRESHOLD = 0.7;
+
+let frameCounter = 0;
+let yawnDetected = false;
+
+function euclideanDist(p1, p2) {
+  return Math.hypot((p1.x - p2.x) * canvasElement.width, (p1.y - p2.y) * canvasElement.height);
+}
+function eyeAspectRatio(eye) {
+  const A = euclideanDist(eye[1], eye[5]);
+  const B = euclideanDist(eye[2], eye[4]);
+  const C = euclideanDist(eye[0], eye[3]);
+  return (A + B) / (2.0 * C);
+}
+function mouthAspectRatio(mouth) {
+  const A = euclideanDist(mouth[2], mouth[6]);
+  const C = euclideanDist(mouth[0], mouth[4]);
+  return A / C;
+}
+function showAlert(message, type) {
+  alertContainer.innerHTML = `<div class="alert ${type}-alert">${message}</div>`;
+  alarmSound.play().catch(()=>{});
+  setTimeout(() => { alertContainer.innerHTML = ''; }, 3000);
+}
+
+function onResults(results) {
+  canvasCtx.save();
+  canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+  canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+  if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+    const landmarks = results.multiFaceLandmarks[0];
+
+    const leftEyeIdx = [362, 385, 387, 263, 373, 380];
+    const rightEyeIdx = [33, 160, 158, 133, 153, 144];
+    const mouthIdx = [78, 81, 13, 311, 308, 402, 14, 317];
+
+    const leftEye = leftEyeIdx.map(i => landmarks[i]);
+    const rightEye = rightEyeIdx.map(i => landmarks[i]);
+    const mouth = mouthIdx.map(i => landmarks[i]);
+
+    const leftEAR = eyeAspectRatio(leftEye);
+    const rightEAR = eyeAspectRatio(rightEye);
+    const ear = (leftEAR + rightEAR) / 2.0;
+    const mar = mouthAspectRatio(mouth);
+
+    earValue.textContent = ear.toFixed(3);
+    marValue.textContent = mar.toFixed(3);
+
+    // Draw mesh lines
+    drawConnectors(canvasCtx, landmarks, FACEMESH_TESSELATION, {color: '#00FF00', lineWidth: 0.5});
+    drawConnectors(canvasCtx, landmarks, FACEMESH_CONTOURS, {color: '#FFFFFF', lineWidth: 1});
+    drawConnectors(canvasCtx, landmarks, FACEMESH_LIPS, {color: '#00FFFF', lineWidth: 1});
+    drawConnectors(canvasCtx, landmarks, FACEMESH_LEFT_EYE, {color: '#FFFF00', lineWidth: 1});
+    drawConnectors(canvasCtx, landmarks, FACEMESH_RIGHT_EYE, {color: '#FFFF00', lineWidth: 1});
+
+    let status = "Normal";
+
+    if (ear < EAR_THRESHOLD) {
+      frameCounter++;
+      if (frameCounter >= EAR_CONSEC_FRAMES) {
+        status = "DROWSY!";
+        showAlert("DROWSINESS DETECTED!", "drowsy");
+      }
+    } else {
+      frameCounter = 0;
+    }
+
+    if (mar > MAR_THRESHOLD) {
+      if (!yawnDetected) {
+        yawnDetected = true;
+        status = "YAWNING!";
+        showAlert("YAWNING DETECTED!", "yawn");
+      }
+    } else {
+      yawnDetected = false;
+    }
+
+    statusValue.textContent = status;
+    statusValue.style.color = status.includes("DROWSY") ? "red" :
+                              status.includes("YAWN") ? "yellow" : "white";
+  }
+  canvasCtx.restore();
+}
+
+const faceMesh = new FaceMesh({locateFile: (file) => {
+  return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+}});
+faceMesh.setOptions({
+  maxNumFaces: 1,
+  refineLandmarks: true,
+  minDetectionConfidence: 0.5,
+  minTrackingConfidence: 0.5
+});
+faceMesh.onResults(onResults);
+
+const camera = new Camera(videoElement, {
+  onFrame: async () => {
+    await faceMesh.send({image: videoElement});
+  },
+  width: 640,
+  height: 480
+});
+camera.start();
+</script>
+</body>
+</html>
